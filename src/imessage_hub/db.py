@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS triage_events (
     summary TEXT NOT NULL DEFAULT '',
     llm_backend TEXT NOT NULL DEFAULT 'heuristic',
     status TEXT NOT NULL DEFAULT 'new',
+    digest_notified INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -232,6 +233,9 @@ class HubDB:
                 conn.execute("ALTER TABLE drafts ADD COLUMN attachment_mime TEXT NOT NULL DEFAULT ''")
             if "attachment_bytes" not in draft_cols:
                 conn.execute("ALTER TABLE drafts ADD COLUMN attachment_bytes INTEGER NOT NULL DEFAULT 0")
+            triage_cols = {row["name"] for row in conn.execute("PRAGMA table_info(triage_events)").fetchall()}
+            if "digest_notified" not in triage_cols:
+                conn.execute("ALTER TABLE triage_events ADD COLUMN digest_notified INTEGER NOT NULL DEFAULT 0")
 
     # ------------------------------------------------------------------
     # Audit Log
@@ -777,6 +781,44 @@ class HubDB:
             conn.execute("UPDATE triage_events SET status = ? WHERE id = ?", (status, triage_id))
             row = conn.execute("SELECT * FROM triage_events WHERE id = ?", (triage_id,)).fetchone()
         return _row_to_dict(row)
+
+    def list_actionable_triage_events(
+        self,
+        *,
+        since_iso: str,
+        only_unnotified: bool = False,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        """Return incoming messages that require action (needs_reply or high/urgent)."""
+        clauses = [
+            "is_from_me = 0",
+            "status = 'new'",
+            "redacted_otp = 0",
+            "llm_backend != 'local_short_code_filter'",
+            "(needs_reply = 1 OR urgency IN ('high', 'urgent'))",
+            "created_at >= ?",
+        ]
+        params: list[Any] = [since_iso]
+        if only_unnotified:
+            clauses.append("digest_notified = 0")
+        where = " AND ".join(clauses)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM triage_events WHERE {where} ORDER BY message_rowid DESC LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+        return [_row_to_dict(r) for r in rows if r is not None]  # type: ignore[misc]
+
+    def mark_triage_digest_notified(self, triage_ids: list[int]) -> int:
+        if not triage_ids:
+            return 0
+        placeholders = ",".join("?" for _ in triage_ids)
+        with self.connect() as conn:
+            cur = conn.execute(
+                f"UPDATE triage_events SET digest_notified = 1 WHERE id IN ({placeholders})",
+                triage_ids,
+            )
+            return int(cur.rowcount or 0)
 
     # ------------------------------------------------------------------
     # Contact Policies

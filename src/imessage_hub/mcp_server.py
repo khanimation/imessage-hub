@@ -271,6 +271,38 @@ def execute_rpc_action(service: HubService, action: str, params: dict[str, Any])
     if action == "draft_request_send":
         return service.request_send_via_mcp(int(params["draft_id"]), actor="mcp_agent")
 
+    if action == "gif_search":
+        try:
+            return service.search_gifs(
+                str(params.get("query") or ""),
+                limit=int(params.get("limit", 6)),
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if action == "gif_send":
+        try:
+            return service.send_gif(
+                contact=str(params.get("contact") or ""),
+                query=str(params.get("query") or ""),
+                gif_url=str(params.get("gif_url") or ""),
+                fallback_url=str(params.get("fallback_url") or ""),
+                caption=str(params.get("caption") or ""),
+                chat_id=int(params["chat_id"]) if params.get("chat_id") is not None else None,
+                service=str(params.get("service") or "auto"),
+                actor="mcp_agent",
+            )
+        except (KeyError, ValueError) as exc:
+            return {"ok": False, "sent": False, "error": str(exc)}
+
+    if action == "imsg_action_summary":
+        mark_ids = params.get("mark_handled_ids")
+        return service.get_action_summary(
+            hours=int(params.get("hours", 24)),
+            only_unnotified=bool(params.get("only_unnotified", False)),
+            mark_handled_ids=[int(x) for x in mark_ids] if isinstance(mark_ids, list) else None,
+        )
+
     if action == "vault_sync":
         return sync_markdown_vault(service.cfg, service.db)
 
@@ -581,6 +613,46 @@ def build_mcp_server(
     @mcp.tool(name="draft_request_send", description="Deliver a pending draft via Messages.app. In default `auto_send` mode, sends immediately without a macOS popup (ideal for remote/24-7 Mac hubs); in optional `session_aware`, `mac_dialog`, or `web_only` modes, enforces local approval.")
     def draft_request_send(draft_id: int) -> str:
         return _to_json(dispatcher.call("draft_request_send", {"draft_id": draft_id}))
+
+    @mcp.tool(name="gif_search", description="Search animated GIFs matching a description or vibe (works with zero API key via Tenor, or KLIPY/GIPHY if configured). Returns ranked candidates so you can pick the best match before calling gif_send.")
+    def gif_search(query: str, limit: int = 6) -> str:
+        return _to_json(dispatcher.call("gif_search", {"query": query, "limit": limit}))
+
+    @mcp.tool(name="gif_send", description="Low-lift GIF sender: finds (or uses a chosen `gif_url`), downloads & verifies an animated GIF, and sends it via iMessage to `contact` (or `chat_id` for group chats) with an optional `caption`. Delivers immediately in `auto_send` mode.")
+    def gif_send(
+        contact: str = "",
+        query: str = "",
+        gif_url: str = "",
+        fallback_url: str = "",
+        caption: str = "",
+        chat_id: int | None = None,
+        service: str = "auto",
+    ) -> str:
+        payload: dict[str, Any] = {
+            "contact": contact,
+            "query": query,
+            "gif_url": gif_url,
+            "fallback_url": fallback_url,
+            "caption": caption,
+            "service": service,
+        }
+        if chat_id is not None:
+            payload["chat_id"] = chat_id
+        return _to_json(dispatcher.call("gif_send", payload))
+
+    @mcp.tool(name="imsg_action_summary", description="Return a prioritized list of incoming iMessages from the last N hours that actually need action (needs_reply, high/urgent, or staged calendar/reminder items), filtering out FYI chatter, OTPs, and short-codes. Optionally pass `mark_handled_ids` to mark triage IDs done.")
+    def imsg_action_summary(
+        hours: int = 24,
+        only_unnotified: bool = False,
+        mark_handled_ids: list[int] | None = None,
+    ) -> str:
+        payload: dict[str, Any] = {
+            "hours": hours,
+            "only_unnotified": only_unnotified,
+        }
+        if mark_handled_ids is not None:
+            payload["mark_handled_ids"] = mark_handled_ids
+        return _to_json(dispatcher.call("imsg_action_summary", payload))
 
     @mcp.tool(name="vault_sync", description="Regenerate human-readable Markdown contact dossiers, upcoming agenda, and daily digest in the workspace vault/ directory.")
     def vault_sync() -> str:

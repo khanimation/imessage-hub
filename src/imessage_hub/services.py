@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from imessage_hub.config import HubConfig, ensure_runtime_dirs, read_outbox_secret
 from imessage_hub.contacts import ContactsResolver, normalize_handle
 from imessage_hub.db import HubDB, utc_now_iso
+from imessage_hub.gif_search import download_gif, search_gifs as _search_gifs
 from imessage_hub.imessage_client import IMessageClient
 from imessage_hub.integrations import build_google_calendar_url, sync_staged_item
 from imessage_hub.security import (
@@ -16,6 +17,7 @@ from imessage_hub.security import (
     confirm_external_sync_via_mac_dialog,
     confirm_send_via_mac_dialog,
     sanitize_and_scan,
+    send_desktop_notification,
     sha256_text,
     validate_attachment_path,
     verify_outbox_hmac,
@@ -888,3 +890,225 @@ class HubService:
             raise KeyError(f"Draft #{draft_id} not found")
         self.db.log_audit("draft_rejected", f"Rejected draft #{draft_id}", actor=actor)
         return updated
+
+    # ------------------------------------------------------------------
+    # Low-Lift GIF Search & Send
+    # ------------------------------------------------------------------
+    def search_gifs(self, query: str, *, limit: int = 6) -> dict[str, Any]:
+        return _search_gifs(query, limit=limit)
+
+    def send_gif(
+        self,
+        *,
+        contact: str = "",
+        query: str = "",
+        gif_url: str = "",
+        fallback_url: str = "",
+        caption: str = "",
+        chat_id: int | None = None,
+        service: str = "auto",
+        actor: str = "mcp_agent",
+    ) -> dict[str, Any]:
+        """Find (or use a chosen) animated GIF, download & verify it, and deliver via iMessage."""
+        chosen_url = gif_url.strip()
+        chosen_fallback = fallback_url.strip()
+        chosen_title = query.strip() or "gif"
+        provider = "direct_url"
+
+        if not chosen_url:
+            if not query.strip():
+                raise ValueError("Provide either `query` (GIF description) or `gif_url`.")
+            search_res = self.search_gifs(query, limit=6)
+            if not search_res.get("ok") or not search_res.get("results"):
+                return {
+                    "ok": False,
+                    "sent": False,
+                    "error": search_res.get("error") or f"No GIFs found for '{query}'",
+                }
+            first = search_res["results"][0]
+            chosen_url = str(first.get("url") or "")
+            chosen_fallback = str(first.get("preview_url") or "")
+            chosen_title = str(first.get("title") or query)
+            provider = str(first.get("provider") or "tenor_public")
+
+        cache_dir = self.cfg.paths.data_dir / "cache" / "gifs"
+        dl = download_gif(
+            chosen_url,
+            cache_dir,
+            fallback_url=chosen_fallback,
+            slug_hint=chosen_title,
+        )
+
+        # Resolve recipient handle / chat_id
+        recipient_handle = ""
+        recipient_name = ""
+        resolved_chat_id = chat_id
+        resolved_service = service
+        if resolved_chat_id is not None:
+            chats = self.imessage.list_chats(limit=200)
+            match = next((c for c in chats if int(c["chat_id"]) == int(resolved_chat_id)), None)
+            if match:
+                recipient_handle = match["chat_identifier"]
+                recipient_name = match["display_name"]
+                if resolved_service == "auto" and (match.get("service") or "").lower() in {"imessage", "sms"}:
+                    resolved_service = str(match["service"]).lower()
+            elif contact.strip():
+                recipient_handle = contact.strip()
+            else:
+                raise ValueError(f"Chat #{resolved_chat_id} not found")
+        else:
+            if not contact.strip():
+                raise ValueError("Provide `contact` (name/phone/email) or `chat_id`.")
+            resolved = self.resolve_single_recipient(contact)
+            if not resolved:
+                return {"ok": False, "sent": False, "error": f"Could not find a contact matching '{contact}'"}
+            recipient_handle = resolved["handle"]
+            recipient_name = resolved["name"]
+            resolved_chat_id = resolved["chat_id"]
+            if resolved_service == "auto" and resolved.get("service") in {"imessage", "sms"}:
+                resolved_service = str(resolved["service"])
+
+        draft = self.create_draft(
+            recipient_handle=recipient_handle,
+            recipient_name=recipient_name,
+            chat_id=resolved_chat_id,
+            body=caption.strip(),
+            attachment_path=dl["path"],
+            service=resolved_service,
+            reason=f"GIF send ({chosen_title})",
+            source="agent_interactive",
+        )
+        send_res = self.request_send_via_mcp(int(draft["id"]), actor=actor)
+        return {
+            "ok": bool(send_res.get("sent", False)),
+            "gif": {
+                "title": chosen_title,
+                "provider": provider,
+                "source_url": dl["source_url"],
+                "local_path": dl["path"],
+                "bytes": dl["bytes"],
+            },
+            **send_res,
+        }
+
+    # ------------------------------------------------------------------
+    # Action-Needed Triage Summary & Hourly Digest
+    # ------------------------------------------------------------------
+    def get_action_summary(
+        self,
+        *,
+        hours: int = 24,
+        only_unnotified: bool = False,
+        mark_handled_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """Return a prioritized list of incoming messages & staged items that need action."""
+        if mark_handled_ids:
+            for tid in mark_handled_ids:
+                self.db.update_triage_status(int(tid), "handled")
+            self.db.mark_triage_digest_notified([int(tid) for tid in mark_handled_ids])
+
+        window_hours = max(1, min(int(hours), 168))
+        since_iso = (datetime.now(timezone.utc) - timedelta(hours=window_hours)).isoformat()
+        events = self.db.list_actionable_triage_events(
+            since_iso=since_iso,
+            only_unnotified=only_unnotified,
+            limit=30,
+        )
+        staged = self.db.list_staged_items(status="proposed", limit=20)
+        pending_drafts = self.db.list_drafts(status="pending", limit=20)
+
+        # Sort urgent -> high -> normal -> low, newest first within same urgency
+        rank = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
+        events.sort(key=lambda e: (rank.get(str(e.get("urgency") or "normal"), 2), -int(e.get("message_rowid") or 0)))
+
+        items: list[dict[str, Any]] = []
+        for ev in events:
+            items.append(
+                {
+                    "triage_id": ev["id"],
+                    "message_rowid": ev["message_rowid"],
+                    "chat_id": ev.get("chat_id"),
+                    "sender_name": ev.get("sender_name") or ev.get("sender_handle"),
+                    "sender_handle": ev.get("sender_handle"),
+                    "urgency": ev.get("urgency") or "normal",
+                    "needs_reply": bool(ev.get("needs_reply")),
+                    "summary": ev.get("summary") or ev.get("sanitized_preview", "")[:160],
+                    "received_at": ev.get("received_at"),
+                    "digest_notified": bool(ev.get("digest_notified")),
+                    "injection_warning": int(ev.get("injection_score") or 0) >= 35,
+                }
+            )
+
+        return {
+            "window_hours": window_hours,
+            "action_needed_count": len(items),
+            "action_items": items,
+            "proposed_staged_count": len(staged),
+            "proposed_staged_items": [
+                {
+                    "id": s["id"],
+                    "kind": s["kind"],
+                    "title": s["title"],
+                    "contact_name": s.get("contact_name") or s.get("contact_handle"),
+                    "start_iso": s.get("start_iso"),
+                    "due_iso": s.get("due_iso"),
+                }
+                for s in staged
+            ],
+            "pending_drafts_count": len(pending_drafts),
+        }
+
+    def run_action_digest(self, *, hours: int = 24, force: bool = False) -> dict[str, Any]:
+        """Hourly quiet-when-empty digest of incoming messages that need action."""
+        if not force and not self.cfg.watcher.action_digest_enabled:
+            return {"ok": True, "skipped": True, "reason": "disabled"}
+
+        if not force:
+            now_hour = datetime.now().hour
+            q_start = int(self.cfg.watcher.action_digest_quiet_start_hour)
+            q_end = int(self.cfg.watcher.action_digest_quiet_end_hour)
+            in_quiet = (now_hour >= q_start or now_hour < q_end) if q_start > q_end else (q_start <= now_hour < q_end)
+            if in_quiet:
+                return {"ok": True, "skipped": True, "reason": "quiet_hours", "hour": now_hour}
+
+        summary = self.get_action_summary(hours=hours, only_unnotified=True)
+        items = summary["action_items"]
+        if not items:
+            return {"ok": True, "notified": False, "count": 0, "reason": "no_new_action_items"}
+
+        lines = [f"{len(items)} message{'s' if len(items) != 1 else ''} need action:"]
+        for idx, item in enumerate(items[:8], start=1):
+            urg = str(item["urgency"]).upper()
+            tag = f" ({urg})" if urg in {"HIGH", "URGENT"} else ""
+            lines.append(f"{idx}. {item['sender_name']}{tag} — {item['summary']}")
+        if len(items) > 8:
+            lines.append(f"...and {len(items) - 8} more.")
+        digest_text = "\n".join(lines)
+
+        sent_self_chat = False
+        if self.cfg.watcher.action_digest_send_to_self_chat and self.cfg.security.owner_handles:
+            self.send_owner_receipt(digest_text)
+            sent_self_chat = True
+
+        if self.cfg.watcher.desktop_notifications:
+            send_desktop_notification(
+                "iMessage Hub — Action Needed",
+                f"{len(items)} message{'s' if len(items) != 1 else ''} need action",
+                items[0]["sender_name"] + ": " + str(items[0]["summary"])[:110],
+            )
+
+        triage_ids = [int(i["triage_id"]) for i in items]
+        self.db.mark_triage_digest_notified(triage_ids)
+        self.db.log_audit(
+            "action_digest_sent",
+            f"Delivered action-needed digest for {len(items)} message(s) (self_chat={sent_self_chat})",
+            actor="watcher",
+            details={"triage_ids": triage_ids, "sent_self_chat": sent_self_chat},
+        )
+        return {
+            "ok": True,
+            "notified": True,
+            "count": len(items),
+            "sent_self_chat": sent_self_chat,
+            "digest_text": digest_text,
+        }

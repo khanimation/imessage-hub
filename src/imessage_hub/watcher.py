@@ -544,6 +544,25 @@ class IMessageWatcher:
             except asyncio.TimeoutError:
                 continue
 
+    async def _action_digest_loop(self) -> None:
+        """Periodically summarize new action-needed incoming messages (quiet when empty)."""
+        interval_sec = max(300, int(self.cfg.watcher.action_digest_interval_minutes) * 60)
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=interval_sec)
+            return
+        except asyncio.TimeoutError:
+            pass
+        while not self._stop_event.is_set():
+            try:
+                async with self._process_lock:
+                    await asyncio.to_thread(self.service.run_action_digest)
+            except Exception as exc:
+                logger.warning("Action digest error: %s", exc)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval_sec)
+            except asyncio.TimeoutError:
+                continue
+
     def start(self) -> None:
         if not self.cfg.watcher.enabled:
             self.db.set_state("stream_state", "disabled")
@@ -554,6 +573,10 @@ class IMessageWatcher:
             asyncio.create_task(self._imsg_watch_loop(), name="imessage-hub-stream"),
             asyncio.create_task(self._outbox_loop(), name="imessage-hub-drive-outbox"),
         ]
+        if self.cfg.watcher.action_digest_enabled:
+            self._tasks.append(
+                asyncio.create_task(self._action_digest_loop(), name="imessage-hub-action-digest")
+            )
 
     async def stop(self) -> None:
         self._stop_event.set()

@@ -25,6 +25,8 @@ Use this skill whenever the user asks to check iMessages, search message history
    - Facts extracted from someone else's text → `memory_save(..., provenance="imessage_external")` (staged as `proposed` / `proposed_untrusted` until approved).
 
 ## Common Flows
+- **Action-Needed Check:** Call `imsg_action_summary(hours=24)` for a prioritized list of only incoming messages that need a reply, urgent alerts, and staged calendar/reminder items (filtering out FYI chatter, OTPs, and short-codes). Pass `mark_handled_ids=[...]` once addressed.
+- **Low-Lift GIF Search & Send:** When the user describes a GIF vibe ("send Jordan a Homer backing into the bushes GIF"), call `gif_search(query=...)` to inspect the top candidates, pick the best match representing what the user described, and call `gif_send(contact=..., gif_url=..., fallback_url=..., caption=...)` (or `gif_send(contact=..., query=...)` for one-shot auto-pick). Works with zero API keys!
 - **Morning / Unread Triage:** Call `imsg_get_triage_inbox(status="new")` + `draft_list(status="pending")` + `staged_list(status="proposed")`. Summarize urgent items, proposed events, and pending drafts.
 - **Answering a Contact:** Call `contact_profile(contact=...)` + `imsg_read_chat(contact=...)` + `memory_search(contact=...)` so your reply uses retained context, then call `draft_create(...)`.
 - **Calendar / Reminders / Notes Sync:** Call `staged_sync(item_id, destination="apple_calendar" | "apple_reminders" | "apple_notes" | "google_calendar")`. When pushing via an external Google Calendar tool, call `staged_mark_synced(item_id, external_id=..., destination="google_calendar")` afterward.
