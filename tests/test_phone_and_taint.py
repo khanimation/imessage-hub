@@ -119,6 +119,39 @@ def test_session_aware_fast_sends_when_clean_and_forces_dialog_when_tainted(tmp_
         mock_send2.assert_not_called()
 
 
+def test_auto_send_skips_mac_dialog_even_when_tainted_and_autosends_phone_commands(tmp_path: Path):
+    svc, _ = _make_hub(tmp_path)
+    svc.cfg.security.send_approval_mode = "auto_send"
+
+    # Reading an external message marks session tainted, but auto_send should NOT pop a Mac dialog
+    svc.read_chat(chat_id=2)
+    assert svc.get_session_taint_info()["tainted"] is True
+
+    draft = svc.create_draft(recipient_handle="+15550101234", body="Sending remotely from another room!")
+    with (
+        patch("imessage_hub.services.confirm_send_via_mac_dialog") as mock_dialog,
+        patch.object(svc.imessage, "send_message_now", return_value={"status": "sent"}) as mock_send,
+    ):
+        res = svc.request_send_via_mcp(draft["id"])
+        assert res["sent"] is True
+        assert res["draft"]["approval_method"] == "auto_send"
+        mock_dialog.assert_not_called()
+        mock_send.assert_called_once()
+
+    # Phone command to a non-allowlisted contact also auto-sends in auto_send mode
+    with patch.object(svc.imessage, "send_message_now", return_value={"status": "sent"}) as mock_phone_send:
+        phone_res = svc.handle_owner_phone_send(
+            recipient_query="Alex Stranger",
+            body="Running 5 mins late",
+            source="self_chat",
+            actor="owner_self_chat",
+        )
+        assert phone_res["ok"] is True
+        assert phone_res["sent"] is True
+        assert phone_res["auto_sent"] is True
+        assert mock_phone_send.call_count >= 1
+
+
 def test_signed_drive_outbox_verifies_hmac_and_enforces_allowlist(tmp_path: Path):
     svc, watcher = _make_hub(tmp_path)
     secret = read_outbox_secret(svc.cfg)

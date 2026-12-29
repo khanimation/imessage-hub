@@ -590,14 +590,15 @@ class HubService:
         }
 
     def request_send_via_mcp(self, draft_id: int, *, actor: str = "mcp_agent") -> dict[str, Any]:
-        """MCP-facing send gateway with session-aware taint protection.
+        """MCP-facing send gateway.
 
+        - `auto_send` (default): Sends immediately when requested without a macOS popup or
+          Web Inbox click (still enforces SHA-256 verification, hourly rate limit, and audit log).
         - `web_only`: Always requires Web Inbox click or CLI approval.
         - `mac_dialog`: Always pops native macOS approval dialog.
         - `session_aware`: Fast-sends direct owner-authored desktop commands ONLY when no
-          untrusted external messages were read within `taint_window_seconds` AND the draft
-          itself passes safety checks (not created by background watcher, no injection flags).
-          Whenever external texts were recently read, forces the native macOS approval popup!
+          untrusted external messages were read within `taint_window_seconds`; forces native
+          macOS approval popup when external texts were recently read.
         """
         draft = self.db.get_draft(draft_id)
         if not draft:
@@ -611,6 +612,13 @@ class HubService:
 
         approval_url = f"{self.cfg.server.base_url}/#draft-{draft_id}"
         mode = self.cfg.security.send_approval_mode
+
+        if mode == "auto_send":
+            return self._deliver_approved_draft(
+                draft,
+                approval_method="auto_send",
+                actor=actor,
+            )
 
         if mode == "web_only":
             self.db.log_audit(
@@ -811,10 +819,10 @@ class HubService:
             source=source,
         )
 
-        if self.db.is_contact_auto_send_allowed(resolved["handle"]):
+        if self.cfg.security.send_approval_mode == "auto_send" or self.db.is_contact_auto_send_allowed(resolved["handle"]):
             sent_res = self._deliver_approved_draft(
                 draft,
-                approval_method=f"{source}_allowlist_autosend",
+                approval_method=f"{source}_autosend",
                 actor=actor,
             )
             self.send_owner_receipt(f"Sent to {resolved['name']}: \"{draft['body']}\"")

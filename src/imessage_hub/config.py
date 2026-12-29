@@ -72,13 +72,13 @@ class ServerConfig(BaseModel):
 
 
 class SecurityConfig(BaseModel):
-    send_approval_mode: Literal["session_aware", "mac_dialog", "web_only"] = "session_aware"
+    send_approval_mode: Literal["auto_send", "session_aware", "mac_dialog", "web_only"] = "auto_send"
     taint_window_seconds: int = 600
     owner_handles: list[str] = Field(default_factory=list)
     self_chat_command_prefix: str = "/gem"
     enable_drive_outbox_bridge: bool = True
     enable_self_chat_commands: bool = True
-    confirm_external_sync_via_dialog: bool = True
+    confirm_external_sync_via_dialog: bool = False
     redact_otp_codes: bool = True
     skip_short_code_triage: bool = True
     max_sends_per_hour: int = 20

@@ -102,7 +102,7 @@ Incoming iMessages are treated strictly as **untrusted external data**:
 - **Untrusted Data Envelopes:** External texts (`is_from_me == false`) are tagged `UNTRUSTED_EXTERNAL_DATA`, stripped of hidden zero-width/bidi Unicode, and scored by a prompt-injection scanner.
 - **Quarantined Zero-Tool Watcher:** Background extraction runs with **zero tools** (no send, no shell, no write), randomized XML nonce delimiters, and strict Pydantic validation.
 - **Local OTP / 2FA Redaction:** Verification codes and short-code senders are redacted/skipped locally before any LLM sees them.
-- **Session-Aware Outbound Send Gate:** Clean direct desktop commands fast-send smoothly; reading external texts taints the session and automatically forces a **native macOS approval dialog** (`Cancel` default) or CSRF-protected **Local Web Inbox** click, with SHA-256 draft verification and an hourly rate limit.
+- **Configurable Outbound Send Gate:** Defaults to **`auto_send`** (instant delivery with no manual Mac popup — ideal for remote/24-7 MacBook hubs) with SHA-256 draft verification, hourly rate limit, and append-only audit logging. Want local confirmation on the Mac? Switch `send_approval_mode` in `~/.imessage-hub/config.toml` to `session_aware`, `mac_dialog`, or `web_only`.
 - **Loopback Only:** Binds strictly to `127.0.0.1` with Host-header DNS-rebinding checks and `0600` local tokens/keys in `~/.imessage-hub/`.
 
 See [SECURITY.md](SECURITY.md) and [docs/security.md](docs/security.md) for the full threat model.

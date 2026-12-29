@@ -18,12 +18,13 @@ host = "127.0.0.1"
 port = 8765
 
 [security]
-# Approval mode for interactive MCP send requests:
+# Approval mode for interactive MCP & phone send requests:
+#   "auto_send"     -> Sends immediately when instructed — no macOS popup (ideal for remote/24-7 Mac hubs)
 #   "session_aware" -> Direct commands fast-send when clean; forces macOS popup if external texts were read
 #   "mac_dialog"    -> Always pops native macOS modal dialog clicked physically by you
 #   "web_only"      -> Queues draft for one-click approval in the local Web Inbox (http://127.0.0.1:8765)
-send_approval_mode = "session_aware"
-# Duration (seconds) a session stays tainted after reading untrusted external iMessages
+send_approval_mode = "auto_send"
+# Duration (seconds) a session stays tainted after reading untrusted external iMessages (used in session_aware mode)
 taint_window_seconds = 600
 # Optional: your own phone number / Apple ID email for Note-to-Self commands (`YES <id>`, `/gem ...`) and receipts
 # Example: owner_handles = ["+15550109999", "you@example.com"]
@@ -32,7 +33,7 @@ self_chat_command_prefix = "/gem"
 enable_drive_outbox_bridge = true
 enable_self_chat_commands = true
 # Require native macOS dialog before syncing staged items sourced from external iMessages via MCP
-confirm_external_sync_via_dialog = true
+confirm_external_sync_via_dialog = false
 # Strip/redact 2FA and OTP verification codes locally before any LLM sees them
 redact_otp_codes = true
 # Skip background LLM triage on automated short-code senders (e.g., 5-6 digit SMS senders)
