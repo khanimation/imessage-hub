@@ -91,7 +91,7 @@ class WatcherConfig(BaseModel):
     desktop_notifications: bool = True
     extract_from_sent_messages: bool = True
     context_window_messages: int = 6
-    action_digest_enabled: bool = True
+    action_digest_enabled: bool = False
     action_digest_interval_minutes: int = 60
     action_digest_quiet_start_hour: int = 22
     action_digest_quiet_end_hour: int = 8
